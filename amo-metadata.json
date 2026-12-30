@@ -8,7 +8,7 @@
 	"version": {
 		"license": "MIT",
 		"release_notes": {
-			"en-US": "Extension icon: the Pi Roam pixel logo on a dark rounded tile (16/32/48/128), shown in the toolbar and add-ons list."
+			"en-US": "Per-tab bindings: pick the Pi Roam session for this tab in the extension popup (session picker); several tabs can feed different sessions at once. Host (origin) bindings are gone; bindings end with the tab."
 		}
 	}
 }

@@ -164,3 +164,42 @@ export type PinId = IdOf<typeof PinKind>;
 
 /** A pin thing's id as a schema. */
 export const PinId = str<PinId>();
+
+/**
+ * One browser tab's binding: the tab's token (the extension's random id for that tab, for this browser session) and the
+ * session its pins are delivered to. Made by the plugin's server code from the extension's bind-tab route alone.
+ */
+export const TabBinding = obj({
+	tab: str({ min: 1, max: 120 }),
+	session: str({ min: 1, max: 120 }),
+	sessionName: str({ max: 200 }),
+	boundAt: int(),
+});
+/** A tab binding's data (see `TabBinding`). */
+export type TabBinding = Static<typeof TabBinding>;
+
+/** The empty tab binding a value starts at. */
+export const EMPTY_TAB: TabBinding = { tab: "", session: "", sessionName: "", boundAt: 0 };
+
+/** The tab kind: one thing per browser tab bound to a session (in Global). Made by the plugin's server code alone. */
+export const TabKind = annotatorPlugin.thing("tab", {
+	version: 1,
+	state: { binding: TabBinding },
+	methods: {
+		/** Reads the binding whole. */
+		detail: method(obj({}), TabBinding),
+		/** Binds the tab to `session` (`sessionName` for people to read). Answers the binding now. */
+		set: method(obj({ session: str({ min: 1, max: 120 }), sessionName: opt(str({ max: 200 })) }), TabBinding),
+	},
+	ticks: {
+		read: { label: messages.message("tickRead"), gives: ["binding", "detail"], atLeast: viewer },
+		write: { label: messages.message("tickWrite"), gives: ["read", "set"], atLeast: participant },
+	},
+	input: TabBinding,
+});
+
+/** A tab thing's id. */
+export type TabId = IdOf<typeof TabKind>;
+
+/** A tab thing's id as a schema. */
+export const TabId = str<TabId>();

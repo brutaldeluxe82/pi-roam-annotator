@@ -1,6 +1,6 @@
 {
 	"name": "olly-annotator",
-	"version": "0.1.2",
+	"version": "0.2.0",
 	"description": "Mark up live websites from the browser and deliver structured feedback (element, region, comment, screenshot) to a session's agent, which resolves the pins.",
 	"keywords": [
 		"pi-roam-plugin"

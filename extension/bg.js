@@ -1,6 +1,7 @@
 // Pi Roam Website Annotator — background script (MV3 service worker in Chrome, event page in Firefox).
-// It owns the two things a content script cannot do: capturing the visible tab (which includes WebGPU/canvas
-// pixels) and talking to the Pi Roam plugin's bridge routes with the stored token.
+// It owns what a content script cannot do: capturing the visible tab (which includes WebGPU/canvas pixels), giving each
+// browser tab a random token for this browser session (tab bindings in Pi are keyed by it), and talking to the Pi Roam
+// plugin's bridge routes with the stored token.
 
 const DEFAULT_SERVER = "https://roam.ainger.cloud";
 
@@ -9,6 +10,34 @@ function settings() {
 	return new Promise((resolve) => {
 		chrome.storage.local.get({ serverUrl: DEFAULT_SERVER, token: "" }, (value) => resolve(value));
 	});
+}
+
+/** `chrome.storage.session` (in memory, for the browser session; Chrome 102+, Firefox 115+). */
+const sessionGet = (key) => new Promise((resolve) => chrome.storage.session.get(key, (value) => resolve(value ?? {})));
+const sessionSet = (obj) => new Promise((resolve) => chrome.storage.session.set(obj, () => resolve()));
+
+/** The random token of `tabId` for this browser session: made once, kept in `storage.session`. */
+async function tabToken(tabId) {
+	if (tabId === undefined || tabId === null) return "";
+	const got = await sessionGet("tabTokens");
+	const tokens = got.tabTokens && typeof got.tabTokens === "object" ? got.tabTokens : {};
+	let token = tokens[String(tabId)];
+	if (!token) {
+		token = crypto.randomUUID();
+		tokens[String(tabId)] = token;
+		await sessionSet({ tabTokens: tokens });
+	}
+	return token;
+}
+
+async function forgetTab(tabId) {
+	const got = await sessionGet("tabTokens");
+	const tokens = got.tabTokens && typeof got.tabTokens === "object" ? got.tabTokens : {};
+	const token = tokens[String(tabId)];
+	if (!token) return "";
+	delete tokens[String(tabId)];
+	await sessionSet({ tabTokens: tokens });
+	return token;
 }
 
 /** POSTs `body` as JSON; answers the parsed JSON answer or `{ ok: false, error }`. */
@@ -35,6 +64,13 @@ async function postJson(url, body) {
 	}
 }
 
+async function post(url, body) {
+	const { serverUrl, token } = await settings();
+	if (!token)
+		return { ok: false, error: "No token yet: copy it from Pi Roam (annotator bridge info) into the popup." };
+	return postJson(`${serverUrl.replace(/\/$/, "")}${url}`, { ...body, token });
+}
+
 /** `dataUrl` as an ImageBitmap. */
 async function bitmapOf(dataUrl) {
 	const blob = await (await fetch(dataUrl)).blob();
@@ -59,7 +95,7 @@ function base64Of(buffer) {
 async function cropToJpeg(bitmap, viewportRect, viewport) {
 	const vw = Math.max(1, viewport[0] || 1);
 	const vh = Math.max(1, viewport[1] || 1);
-	const scale = bitmap.width / vw; // captured pixels per CSS pixel (device pixel ratio, usually `dpr`)
+	const scale = bitmap.width / vw; // captured pixels per CSS pixel (device pixel ratio, usually)
 	const pad = 6;
 	const x = Math.max(0, Math.min(vw - 1, viewportRect[0] - pad));
 	const y = Math.max(0, Math.min(vh - 1, viewportRect[1] - pad));
@@ -88,11 +124,11 @@ async function cropToJpeg(bitmap, viewportRect, viewport) {
 	throw new Error("screenshot too large");
 }
 
-/** Captures the sender tab once, crops each pin and sends the batch to Pi Roam. */
+/** Captures the sender tab once, crops each pin and sends the batch to Pi Roam for the sender tab's binding. */
 async function handleSend(msg, sender) {
-	const { serverUrl, token } = await settings();
-	if (!token)
-		return { ok: false, error: "No token yet: copy it from Pi Roam (annotator bridge info) into the popup." };
+	const tabId = sender.tab?.id;
+	if (tabId === undefined) return { ok: false, error: "no sender tab" };
+	const tab = await tabToken(tabId);
 	const windowId = sender.tab?.windowId;
 	let bitmap;
 	try {
@@ -120,9 +156,9 @@ async function handleSend(msg, sender) {
 				...(screenshot === undefined ? {} : { screenshot }),
 			});
 		}
-		const answer = await postJson(`${serverUrl.replace(/\/$/, "")}/x/olly.annotator/pins`, {
-			token,
+		const answer = await post("/x/olly.annotator/pins", {
 			batchId: crypto.randomUUID(),
+			tab,
 			origin: msg.origin,
 			url: msg.url,
 			path: msg.path,
@@ -149,17 +185,63 @@ async function handleSend(msg, sender) {
 	}
 }
 
-/** Asks Pi Roam for the site's binding and the status of the pins given. */
-async function handleSync(msg) {
-	const { serverUrl, token } = await settings();
-	if (!token) return { ok: false, error: "No token set." };
-	const answer = await postJson(`${serverUrl.replace(/\/$/, "")}/x/olly.annotator/sync`, {
-		token,
-		origin: msg.origin,
+/** Asks Pi Roam for the tab's binding and the status of the pins given. */
+async function handleSync(msg, sender) {
+	const tabId = msg.tabId ?? sender.tab?.id;
+	if (tabId === undefined) return { ok: false, error: "no tab" };
+	const tab = await tabToken(tabId);
+	const answer = await post("/x/olly.annotator/sync", {
+		tab,
 		pinIds: Array.isArray(msg.pinIds) ? msg.pinIds : [],
 	});
 	if (!answer.ok) return answer;
-	return { ok: true, binding: answer.binding ?? null, statuses: answer.statuses ?? {} };
+	return { ok: true, tab, binding: answer.binding ?? null, statuses: answer.statuses ?? {} };
+}
+
+/** `annotator.sessions`: the sessions a tab may be bound to. */
+async function handleSessions() {
+	const answer = await post("/x/olly.annotator/sessions", {});
+	if (!answer.ok) return answer;
+	return { ok: true, sessions: Array.isArray(answer.sessions) ? answer.sessions : [] };
+}
+
+/** `annotator.bindTab`: binds the tab to `session` (`null`: unbinds it). */
+async function handleBindTab(msg) {
+	if (msg.tabId === undefined) return { ok: false, error: "no tab" };
+	const tab = await tabToken(msg.tabId);
+	if (msg.session === null || msg.session === undefined || msg.session === "") {
+		const answer = await post("/x/olly.annotator/unbind-tab", { tab });
+		if (!answer.ok) return answer;
+		return { ok: true, tab, binding: null };
+	}
+	const answer = await post("/x/olly.annotator/bind-tab", { tab, session: msg.session });
+	if (!answer.ok) return answer;
+	return { ok: true, tab, binding: answer.binding ?? null };
+}
+
+/** A tab closed: forget its token and remove its binding in Pi. */
+async function tabClosed(tabId) {
+	const removed = await forgetTab(tabId);
+	if (!removed) return;
+	await post("/x/olly.annotator/unbind-tab", { tab: removed });
+}
+
+// Tabs closing drop their bindings; a tab replaced in place (Chrome's prerender swap) keeps its token.
+chrome.tabs.onRemoved.addListener((tabId) => {
+	tabClosed(tabId).catch(() => {});
+});
+if (chrome.tabs.onReplaced) {
+	chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+		(async () => {
+			const got = await sessionGet("tabTokens");
+			const tokens = got.tabTokens && typeof got.tabTokens === "object" ? got.tabTokens : {};
+			const token = tokens[String(removedTabId)];
+			if (!token) return;
+			delete tokens[String(removedTabId)];
+			tokens[String(addedTabId)] = token;
+			await sessionSet({ tabTokens: tokens });
+		})().catch(() => {});
+	});
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -168,7 +250,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 		return true;
 	}
 	if (msg?.type === "annotator.sync") {
-		handleSync(msg).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
+		handleSync(msg, sender).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
+		return true;
+	}
+	if (msg?.type === "annotator.sessions") {
+		handleSessions().then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
+		return true;
+	}
+	if (msg?.type === "annotator.bindTab") {
+		handleBindTab(msg).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
+		return true;
+	}
+	if (msg?.type === "annotator.tabState") {
+		handleSync({ tabId: msg.tabId, pinIds: [] }, sender).then(sendResponse, (error) =>
+			sendResponse({ ok: false, error: String(error) }),
+		);
 		return true;
 	}
 	return undefined;

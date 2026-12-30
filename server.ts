@@ -1,20 +1,24 @@
 // The annotator on the server: the two kinds' stores, and the HTTP routes the browser extension talks to.
 //
 // Routes live under `/x/olly.annotator/` and are `crossSite` (a browser on another origin posts to them): each carries
-// the bridge's token in its JSON body and checks it itself. `POST pins` stores each pin as a thing in Pi and delivers
-// one message to the session the site is bound to (`SessionControl.send`, as the plugin); `POST sync` answers the
-// site's binding and the status of the pins the extension asks about.
+// the bridge's token in its JSON body and checks it itself. A browser tab is bound to a session (one `tab` thing in
+// Global, keyed by the extension's random tab token): `POST pins` stores each pin as a thing and delivers one message
+// to that session (`SessionControl.send`, as the plugin); `POST sync` answers the tab's binding and the status of the
+// pins the extension asks about; `POST sessions` lists the sessions a tab may be bound to; `POST bind-tab` and
+// `POST unbind-tab` set or clear a tab's binding.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+	type ChildRow,
 	type Context,
 	type Ctx,
 	contribute,
 	defineFacet,
 	type FacetHost,
+	int,
 	type JsonValue,
 	obj,
 	PI_WORKSPACE,
@@ -22,9 +26,11 @@ import {
 	type SessionId,
 	str,
 	type ThingId,
+	ThingsList,
 	until,
 	uuidv7,
 	type Watchable,
+	Workspace,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import {
@@ -37,19 +43,22 @@ import {
 	Things,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
-import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
+import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	BridgeKind,
 	EMPTY_PIN,
+	EMPTY_TAB,
 	PinData,
 	type PinData as PinDataValue,
 	PinKind,
 	type SiteBinding,
 	Sites,
+	type TabBinding,
+	TabKind,
 } from "./contract.ts";
 import { annotatorPlugin } from "./plugin.ts";
 
-/** The bridge's token and site bindings: written by the kind's `making`, changed one method at a time. */
+/** The bridge's token (and the unused site bindings of the first version): written by the kind's `making`. */
 const BridgeSettings = annotatorPlugin.thingValue(BridgeKind, "settings", {
 	version: 1,
 	schema: obj({ token: str(), sites: Sites }),
@@ -63,11 +72,27 @@ const PinValue = annotatorPlugin.thingValue(PinKind, "data", {
 	empty: EMPTY_PIN,
 });
 
+/** A tab binding: written at its make, changed by `set`. */
+const TabValue = annotatorPlugin.thingValue(TabKind, "binding", {
+	version: 1,
+	schema: obj({ tab: str(), session: str(), sessionName: str(), boundAt: int() }),
+	empty: EMPTY_TAB,
+});
+
 /** Where cropped screenshots are kept on the machine the Pi runs on. */
 const SHOT_DIR = join(homedir(), ".local", "share", "pi", "annotator", "pins");
 
 /** The largest body the pin route reads: a batch of pins, each a crop as a data URL. */
 const BODY_MAX = 12 * 1024 * 1024;
+
+/** A session a tab may be bound to, as `POST sessions` answers it. */
+type SessionChoice = {
+	readonly session: string;
+	readonly name: string;
+	readonly project: string;
+	readonly attention: string;
+	readonly touchedAt: number;
+};
 
 /** A pin a request asked for, checked and complete. */
 type NewPin = {
@@ -77,7 +102,6 @@ type NewPin = {
 	readonly role: string;
 	readonly name: string;
 	readonly rect: [number, number, number, number];
-	readonly screenshot?: string;
 };
 
 export default defineFacet((host) => {
@@ -165,6 +189,28 @@ export default defineFacet((host) => {
 			await PinValue.start(thing, input, ctx);
 		},
 	});
+	thingServer(host, TabKind, {
+		values: [TabValue],
+		implement: ({ thing, self }) => {
+			const binding = TabValue.at(self, thing);
+			return {
+				binding: () => binding.value,
+				detail: (_args, ctx) => readValue(binding.value, ctx),
+				set: async ({ session, sessionName }, ctx) => {
+					await binding.update((current) => {
+						current.session = session;
+						current.sessionName = sessionName ?? "";
+						current.boundAt = Date.now();
+						return current;
+					}, ctx);
+					return readValue(binding.value, ctx);
+				},
+			};
+		},
+		making: async ({ thing, input }, ctx) => {
+			await TabValue.start(thing, input, ctx);
+		},
+	});
 	serveRoutes(host);
 });
 
@@ -194,6 +240,18 @@ function serveRoutes(host: FacetHost<PiRoamPrincipal>): void {
 					crossSite: true,
 					handler: (request, ctx) => sync(request, ctx, runtime.value),
 				},
+				"POST /x/olly.annotator/sessions": {
+					crossSite: true,
+					handler: (request, ctx) => postSessions(request, ctx, runtime.value),
+				},
+				"POST /x/olly.annotator/bind-tab": {
+					crossSite: true,
+					handler: (request, ctx) => bindTab(request, ctx, runtime.value),
+				},
+				"POST /x/olly.annotator/unbind-tab": {
+					crossSite: true,
+					handler: (request, ctx) => unbindTab(request, ctx, runtime.value),
+				},
 			},
 		});
 	});
@@ -220,14 +278,14 @@ async function readValue<T>(member: Watchable<T>, ctx: Ctx<PiRoamPrincipal>): Pr
 	}
 }
 
-/** The bridge's token and bindings, read as the server. */
-async function bridgeConfig(root: Ctx<PiRoamPrincipal>): Promise<{ token: string; sites: SiteBinding[] }> {
+/** The bridge's token, read as the server. */
+async function bridgeToken(root: Ctx<PiRoamPrincipal>): Promise<string> {
 	const one = await root.get(OneThing, { kind: BridgeKind.name });
 	const id = await until(one.thing, (thing) => thing !== "", root);
 	const bridge = await root.get(BridgeKind.contract, { workspace: PI_WORKSPACE, thing: id as ThingId });
 	const readable = withTicks(bridge, "read");
-	if (readable === undefined || readable.info === undefined) return { token: "", sites: [] };
-	return readable.info({}, root);
+	if (readable === undefined || readable.info === undefined) return "";
+	return (await readable.info({}, root)).token;
 }
 
 /** Whether `token` is the bridge's token, compared without an early exit. */
@@ -237,12 +295,149 @@ function tokenMatches(token: string, expected: string): boolean {
 	return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
 }
 
-/** `POST /x/olly.annotator/pins`: stores a batch of pins and delivers it to the site's bound session. */
+/** Every tab binding in Global: the tab token, its kind thing's id and the binding's data. */
+async function tabBindings(root: Ctx<PiRoamPrincipal>): Promise<{ id: ThingId; binding: TabBinding }[]> {
+	const things = await root.get(Things, {});
+	const home = await things.pi({}, root);
+	const listed = await root.get(ThingsList, { workspace: home, kind: TabKind.name, from: "" });
+	const rows = (await readValue(listed.list, root)).rows;
+	const out: { id: ThingId; binding: TabBinding }[] = [];
+	for (const row of rows) {
+		try {
+			const ref = await root.get(TabKind.contract, { workspace: home, thing: row.thing });
+			const readable = withTicks(ref, "read");
+			if (readable === undefined || readable.detail === undefined) continue;
+			out.push({ id: row.thing, binding: await readable.detail({}, root) });
+		} catch {
+			// A binding removed meanwhile is no binding.
+		}
+	}
+	return out;
+}
+
+/** The binding of tab `tab`, if it is bound. */
+async function bindingOf(root: Ctx<PiRoamPrincipal>, tab: string): Promise<TabBinding | undefined> {
+	if (!tab) return undefined;
+	const bindings = await tabBindings(root);
+	return bindings.find((entry) => entry.binding.tab === tab)?.binding;
+}
+
+/** The sessions under Pi (`pi.sessions.session` workspaces), newest activity first, with their project path. */
+async function listSessions(root: Ctx<PiRoamPrincipal>): Promise<SessionChoice[]> {
+	const things = await root.get(Things, {});
+	const home = await things.pi({}, root);
+	const out: SessionChoice[] = [];
+	const seen = new Set<string>();
+	const walk = async (workspace: string, path: string[], depth: number): Promise<void> => {
+		if (depth > 4 || seen.has(workspace)) return;
+		seen.add(workspace);
+		let rows: ChildRow[] = [];
+		try {
+			const ref = await root.get(Workspace, { workspace: workspace as never });
+			const children = await readValue(ref.children, root);
+			rows = Array.isArray(children.rows) ? children.rows : [];
+		} catch {
+			return;
+		}
+		for (const row of rows) {
+			if (row.kind === SessionWorkspace.name) {
+				const present = row.presence.kind === "present" ? row.presence : undefined;
+				out.push({
+					session: row.workspace,
+					name: row.name,
+					project: path.join(" / "),
+					attention: present?.attention ?? "none",
+					touchedAt: present?.touchedAt ?? 0,
+				});
+			} else if (!row.leaf) {
+				await walk(row.workspace, [...path, row.name], depth + 1);
+			}
+		}
+	};
+	await walk(home, [], 0);
+	out.sort((a, b) => b.touchedAt - a.touchedAt);
+	return out;
+}
+
+/** `POST /x/olly.annotator/sessions`: the sessions a tab may be bound to. */
+async function postSessions(request: HttpRequest, context: Context, runtime: ServerRuntime): Promise<HttpResponse> {
+	const body = await readBody(request);
+	if (body === undefined) return json(400, { ok: false, error: "the body is not a JSON object" });
+	const token = text(body.token, 200);
+	if (!token) return json(400, { ok: false, error: "token is required" });
+	const result = await runtime.host.root(async (root) => {
+		if (!tokenMatches(token, await bridgeToken(root))) return { kind: "denied" as const };
+		return { kind: "ok" as const, sessions: await listSessions(root) };
+	}, context);
+	if (result.kind === "denied") return json(401, { ok: false, error: "the token does not match this Pi" });
+	return json(200, { ok: true, sessions: result.sessions });
+}
+
+/** `POST /x/olly.annotator/bind-tab`: binds `tab` (the extension's tab token) to session `session`. */
+async function bindTab(request: HttpRequest, context: Context, runtime: ServerRuntime): Promise<HttpResponse> {
+	const body = await readBody(request);
+	if (body === undefined) return json(400, { ok: false, error: "the body is not a JSON object" });
+	const token = text(body.token, 200);
+	const tab = text(body.tab, 120);
+	const session = text(body.session, 120);
+	if (!token || !tab || !session) return json(400, { ok: false, error: "token, tab and session are required" });
+	const result = await runtime.host.root(async (root) => {
+		if (!tokenMatches(token, await bridgeToken(root))) return { kind: "denied" as const };
+		const choice = (await listSessions(root)).find((entry) => entry.session === session);
+		if (choice === undefined) return { kind: "nosession" as const };
+		const things = await root.get(Things, {});
+		const home = await things.pi({}, root);
+		const existing = (await tabBindings(root)).find((entry) => entry.binding.tab === tab);
+		let binding: TabBinding;
+		if (existing !== undefined) {
+			const ref = await root.get(TabKind.contract, { workspace: home, thing: existing.id });
+			const writable = withTicks(ref, "write");
+			if (writable === undefined || writable.set === undefined) return { kind: "failed" as const };
+			binding = await writable.set({ session, sessionName: choice.name }, root);
+		} else {
+			binding = { tab, session, sessionName: choice.name, boundAt: Date.now() };
+			const by = { kind: "plugin" as const, plugin: annotatorPlugin.name };
+			await makeThing(things, TabKind, { workspace: home, name: `Tab → ${choice.name}`, input: binding, by }, root);
+		}
+		return { kind: "ok" as const, binding };
+	}, context);
+	if (result.kind === "denied") return json(401, { ok: false, error: "the token does not match this Pi" });
+	if (result.kind === "nosession") return json(404, { ok: false, error: "no such session" });
+	if (result.kind === "failed") return json(500, { ok: false, error: "could not update the binding" });
+	return json(200, { ok: true, binding: result.binding });
+}
+
+/** `POST /x/olly.annotator/unbind-tab`: removes tab `tab`'s binding (if it has one). */
+async function unbindTab(request: HttpRequest, context: Context, runtime: ServerRuntime): Promise<HttpResponse> {
+	const body = await readBody(request);
+	if (body === undefined) return json(400, { ok: false, error: "the body is not a JSON object" });
+	const token = text(body.token, 200);
+	const tabs = Array.isArray(body.tabs)
+		? body.tabs.filter((entry): entry is string => typeof entry === "string").slice(0, 50)
+		: [text(body.tab, 120)].filter((entry) => entry !== "");
+	if (!token || tabs.length === 0) return json(400, { ok: false, error: "token and tab are required" });
+	const result = await runtime.host.root(async (root) => {
+		if (!tokenMatches(token, await bridgeToken(root))) return { kind: "denied" as const };
+		const things = await root.get(Things, {});
+		const removed: string[] = [];
+		for (const entry of await tabBindings(root)) {
+			if (!tabs.includes(entry.binding.tab)) continue;
+			await things.remove({ thing: entry.id }, root);
+			removed.push(entry.binding.tab);
+		}
+		return { kind: "ok" as const, removed };
+	}, context);
+	if (result.kind === "denied") return json(401, { ok: false, error: "the token does not match this Pi" });
+	return json(200, { ok: true, removed: result.removed });
+}
+
+/** `POST /x/olly.annotator/pins`: stores a batch of pins and delivers it to the tab's bound session. */
 async function postPins(request: HttpRequest, context: Context, runtime: ServerRuntime): Promise<HttpResponse> {
 	const body = await readBody(request);
 	if (body === undefined) return json(400, { ok: false, error: "the body is not a JSON object" });
 	const token = text(body.token, 200);
 	const batchId = text(body.batchId, 100);
+	const tab = text(body.tab, 120);
 	const origin = text(body.origin, 300);
 	const url = text(body.url, 2000);
 	const path = text(body.path, 500);
@@ -251,18 +446,17 @@ async function postPins(request: HttpRequest, context: Context, runtime: ServerR
 	const rawPins = Array.isArray(body.pins) ? body.pins : [];
 	if (!origin.startsWith("http://") && !origin.startsWith("https://"))
 		return json(400, { ok: false, error: "origin must be an http(s) origin" });
-	if (!token || !batchId || rawPins.length === 0)
-		return json(400, { ok: false, error: "token, batchId and pins are required" });
+	if (!token || !batchId || !tab || rawPins.length === 0)
+		return json(400, { ok: false, error: "token, tab, batchId and pins are required" });
 	if (rawPins.length > 50) return json(400, { ok: false, error: "at most 50 pins a batch" });
 	const result = await runtime.host.root(async (root) => {
-		const config = await bridgeConfig(root);
-		if (!tokenMatches(token, config.token)) return { kind: "denied" as const };
+		if (!tokenMatches(token, await bridgeToken(root))) return { kind: "denied" as const };
 		const things = await root.get(Things, {});
 		const home = await things.pi({}, root);
 		const by = { kind: "plugin" as const, plugin: annotatorPlugin.name };
 		const created: { id: ThingId; pin: PinDataValue }[] = [];
 		for (const raw of rawPins) {
-			const pin = pinOf(raw, { viewport, dpr });
+			const pin = pinOf(raw);
 			if (pin === null) continue;
 			const screenshot =
 				typeof (raw as { screenshot?: unknown }).screenshot === "string"
@@ -288,13 +482,13 @@ async function postPins(request: HttpRequest, context: Context, runtime: ServerR
 			created.push({ id: made.thing, pin: data });
 		}
 		if (created.length === 0) return { kind: "ok" as const, pins: [], delivered: false, reason: "no valid pins" };
-		const binding = config.sites.find((site) => site.origin === origin);
+		const binding = await bindingOf(root, tab);
 		if (binding === undefined) {
 			return {
 				kind: "ok" as const,
 				pins: created.map((entry) => ({ id: entry.id })),
 				delivered: false,
-				reason: "no session is bound for this site: run annotator bind",
+				reason: "this tab is not bound to a session: pick one in the extension popup",
 			};
 		}
 		let delivered = false;
@@ -324,21 +518,20 @@ async function postPins(request: HttpRequest, context: Context, runtime: ServerR
 		};
 	}, context);
 	if (result.kind === "denied") return json(401, { ok: false, error: "the token does not match this Pi" });
-	return json(200, result.kind === "ok" ? { ok: true, ...result } : { ok: false });
+	return json(200, { ok: true, ...result });
 }
 
-/** `POST /x/olly.annotator/sync`: the site's binding and the status of the pins the extension asks about. */
+/** `POST /x/olly.annotator/sync`: the tab's binding and the status of the pins the extension asks about. */
 async function sync(request: HttpRequest, context: Context, runtime: ServerRuntime): Promise<HttpResponse> {
 	const body = await readBody(request);
 	if (body === undefined) return json(400, { ok: false, error: "the body is not a JSON object" });
 	const token = text(body.token, 200);
-	const origin = text(body.origin, 300);
+	const tab = text(body.tab, 120);
 	const pinIds = Array.isArray(body.pinIds) ? body.pinIds.filter((id): id is string => typeof id === "string") : [];
-	if (!token || !origin) return json(400, { ok: false, error: "token and origin are required" });
+	if (!token || !tab) return json(400, { ok: false, error: "token and tab are required" });
 	const result = await runtime.host.root(async (root) => {
-		const config = await bridgeConfig(root);
-		if (!tokenMatches(token, config.token)) return { kind: "denied" as const };
-		const binding = config.sites.find((site) => site.origin === origin);
+		if (!tokenMatches(token, await bridgeToken(root))) return { kind: "denied" as const };
+		const binding = await bindingOf(root, tab);
 		const things = await root.get(Things, {});
 		const home = await things.pi({}, root);
 		const statuses: Record<string, { status: string; resolution?: string } | null> = {};
@@ -366,7 +559,7 @@ async function sync(request: HttpRequest, context: Context, runtime: ServerRunti
 		};
 	}, context);
 	if (result.kind === "denied") return json(401, { ok: false, error: "the token does not match this Pi" });
-	return json(200, result.kind === "ok" ? { ok: true, ...result } : { ok: false });
+	return json(200, { ok: true, ...result });
 }
 
 /** The body as a record, or undefined when it is none. */
@@ -393,15 +586,13 @@ function numbers(value: unknown, count: number, integers: boolean): number[] | u
 }
 
 /** One pin of a request as stored, or null when it is malformed. */
-function pinOf(raw: unknown, { viewport, dpr }: { viewport: number[] | undefined; dpr: number }): NewPin | null {
+function pinOf(raw: unknown): NewPin | null {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
 	const pin = raw as Record<string, unknown>;
 	const mode = pin.mode === "region" ? "region" : "element";
 	const comment = text(pin.comment, 4000).trim();
 	const rect = numbers(pin.rect, 4, false);
 	if (!comment || rect === undefined) return null;
-	void viewport;
-	void dpr;
 	return {
 		mode,
 		comment,

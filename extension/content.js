@@ -339,13 +339,11 @@
 		el.send.textContent = unsent > 0 ? `Send ${unsent}` : "Send";
 		el.send.disabled = unsent === 0;
 		const bound = binding?.sessionName
-			? `→ session "${binding.sessionName}"`
+			? `→ session "${binding.sessionName}" (this tab)`
 			: binding === null && pins.some((p) => p.serverId)
-				? "no session bound for this site"
+				? "this tab isn't bound — pick a session in the popup"
 				: "";
-		el.hintSub.textContent = bound
-			? `Click an element or drag a box · ${bound}`
-			: "Click an element, or drag a box over a region";
+		el.hintSub.textContent = bound ? `${bound}` : "Click an element, or drag a box over a region";
 	}
 
 	/** Clamps a box of `w`×`h` CSS pixels inside the viewport (viewport coordinates, 8 px margin). */
@@ -544,7 +542,10 @@
 			toast(`Sent to session "${answer.sessionName || "bound session"}".`);
 			startSync();
 		} else {
-			toast(`Stored in Pi Roam, but not delivered: ${answer.reason || "no session bound for this site"}`, 6000);
+			toast(
+				`Stored in Pi Roam, but not delivered: ${answer.reason || "this tab is not bound — pick a session in the popup"}`,
+				6000,
+			);
 		}
 	}
 

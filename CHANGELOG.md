@@ -1,3 +1,17 @@
+## [0.2.0]
+
+### Changed
+
+- Routing is **per browser tab** now, not per site origin: the extension gives each tab a random token for the browser
+  session and the popup has a **This tab sends feedback to** session picker (sessions grouped by project, newest first).
+  Several tabs of the same site can feed different sessions at once. A binding lasts until the tab closes (the
+  background removes it in Pi on `tabs.onRemoved`; a Chrome prerender tab swap keeps its token).
+- Host/site bindings are dropped: the bridge keeps the token, and `olly.annotator.tab` things (in Global) hold the tab
+  bindings. `olly__annotator__bridge__bind` / `unbind` are gone; `olly__annotator__bridge__info` answers the token and the
+  bound tabs.
+- New token-authed routes: `POST /x/olly.annotator/sessions`, `POST /x/olly.annotator/bind-tab`,
+  `POST /x/olly.annotator/unbind-tab`; `POST pins` and `POST sync` take the tab token.
+
 ## [0.1.2]
 
 ### Added

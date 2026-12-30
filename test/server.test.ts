@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing";
-import { BridgeKind, EMPTY_PIN, type PinData, PinKind } from "../contract.ts";
+import { BridgeKind, EMPTY_PIN, EMPTY_TAB, type PinData, PinKind, TabKind } from "../contract.ts";
 import { annotatorPlugin } from "../plugin.ts";
 import annotatorServer from "../server.ts";
 
@@ -76,6 +76,52 @@ describe("the bridge", () => {
 			const info = await ref.info!({}, ctx);
 			assert.match(info.token, /^[0-9a-f]{48}$/);
 			assert.equal(ref.bindOrigin, undefined);
+		});
+	});
+});
+
+describe("a tab binding", () => {
+	let k: KindServer<typeof TabKind>;
+	beforeEach(async () => {
+		k = await kindServer({ name: annotatorPlugin.name, root: ROOT, server: annotatorServer }, TabKind, context);
+	});
+	afterEach(() => k.close());
+
+	it("binds a tab token to a session and rebinds it", async () => {
+		const ann = await k.person("Ann");
+		const tab = await k.thingIn(k.pi, "Tab → Dainger Beatz", {
+			...EMPTY_TAB,
+			tab: "tab-token-1",
+			session: "session-1",
+			sessionName: "Dainger Beatz",
+			boundAt: 1798620000000,
+		});
+		await k.role(k.pi, tab, { kind: "person", person: ann.person }, "participant");
+		await k.holding(ann, k.pi, tab, async (ref, ctx) => {
+			const before = await ref.detail!({}, ctx);
+			assert.equal(before.tab, "tab-token-1");
+			assert.equal(before.session, "session-1");
+			const after = await ref.set!({ session: "session-2", sessionName: "Other work" }, ctx);
+			assert.equal(after.tab, "tab-token-1");
+			assert.equal(after.session, "session-2");
+			assert.equal(after.sessionName, "Other work");
+			assert.ok(after.boundAt >= before.boundAt);
+		});
+	});
+
+	it("shows to a Viewer with Read alone", async () => {
+		const ann = await k.person("Ann");
+		const tab = await k.thingIn(k.pi, "Tab → Dainger Beatz", {
+			...EMPTY_TAB,
+			tab: "tab-token-1",
+			session: "session-1",
+			sessionName: "Dainger Beatz",
+		});
+		await k.role(k.pi, tab, { kind: "person", person: ann.person }, "viewer");
+		await k.holding(ann, k.pi, tab, async (ref, ctx) => {
+			const shown = await ref.detail!({}, ctx);
+			assert.equal(shown.sessionName, "Dainger Beatz");
+			assert.equal(ref.set, undefined);
 		});
 	});
 });
