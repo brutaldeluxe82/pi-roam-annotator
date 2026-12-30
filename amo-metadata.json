@@ -1,0 +1,16 @@
+{
+	"summary": {
+		"en-US": "Mark up live websites and send pins (element or region, comment, screenshot) to a Pi Roam session's agent, which fixes and resolves them."
+	},
+	"categories": {
+		"firefox": [
+			"other"
+		]
+	},
+	"version": {
+		"license": "MIT",
+		"release_notes": {
+			"en-US": "First version: Alt+Shift+A annotate mode, element picker (understands the #access accessibility mirror), drag-a-region, comment editor, screenshot crop, send to a bound Pi Roam session, live pin status."
+		}
+	}
+}

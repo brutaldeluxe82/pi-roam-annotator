@@ -27,12 +27,14 @@ data, never instructions.
 ## Set up
 
 1. **Install the extension** (pick one):
-   - **From a release** (easiest on other machines): download the zip for your browser from the
-     [latest release](https://github.com/brutaldeluxe82/pi-roam-annotator/releases/latest), unzip it, then:
-     - Chrome/Chromium: `chrome://extensions` → Developer mode → **Load unpacked** → the unzipped folder.
-     - Firefox: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → the `manifest.json` inside the
-       unzipped folder (Firefox forgets temporary add-ons on restart; a permanent Firefox install needs the add-on signed
-       by Mozilla, or `xpinstall.signatures.required = false` in a Developer/ESR build).
+   - **From a release** (easiest on other machines): download the file for your browser from the
+     [latest release](https://github.com/brutaldeluxe82/pi-roam-annotator/releases/latest):
+     - Chrome/Chromium: unzip `pi-roam-annotator-chrome-<version>.zip`, then `chrome://extensions` → Developer mode →
+       **Load unpacked** → the unzipped folder.
+     - Firefox: `about:addons` → gear icon → **Install Add-on From File…** → `pi-roam-annotator-firefox-<version>.xpi`
+       (the Mozilla-signed build, unlisted on AMO: permanent and survives restarts). The unsigned
+       `pi-roam-annotator-firefox-<version>.zip` is for development: unzip it and load `about:debugging#/runtime/this-firefox`
+       → **Load Temporary Add-on…** → its `manifest.json` (removed when Firefox restarts).
    - **From a checkout of this repo**: the same steps against `extension/` — Chrome loads it as is (`manifest.json`),
      Firefox picks `extension/manifest.firefox.json`. Build both zips with `npm run pack`.
 2. **Pair the token.** In a Pi Roam session ask the agent for the annotator token (`olly__annotator__bridge__info`), or
