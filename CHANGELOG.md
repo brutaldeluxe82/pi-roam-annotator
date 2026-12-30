@@ -1,3 +1,15 @@
+## [0.3.0]
+
+### Changed
+
+- The popup's session picker is **fzf-like**: type to fuzzy-filter sessions (subsequence match, ranked by consecutive
+  and word-start matches, matched letters highlighted in the session name and project), move with Up/Down, bind with
+  Enter, clear the query with Esc. A refresh button reloads sessions, and the tab's bound session starts as the active
+  row. The row list is a listbox with working dot and bound check.
+- The popup and the in-page overlay are restyled **flat with Pi Roam's own design tokens**: graphite canvas and surface,
+  cerulian-blue accent, hairline `border-edge` borders, small radii, no shadows, and Pi's UI font stack (Niphra Sans /
+  Helvetica Neue / Arial).
+
 ## [0.2.0]
 
 ### Changed

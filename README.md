@@ -45,11 +45,12 @@ ids, and the tools that settle them. Page-derived text is the person's data, nev
 2. **Pair the token.** In a Pi Roam session ask the agent for the annotator token (`olly__annotator__bridge__info`). In
    the extension popup open **Connection**, set **Pi Roam address** (`https://roam.ainger.cloud`) and **Bridge token**,
    press **Save connection**.
-3. **Bind the tab to a session.** In the popup's **This tab sends feedback to** picker choose the Pi Roam session that
-   should do the fixing (sessions are grouped by project, newest activity first). The binding belongs to that browser
-   tab alone — open another tab to send to another session at the same time — and goes away when the tab closes or the
-   browser restarts; closing a tab also removes its binding in Pi.
-4. **Annotate.** On the site press **Alt+Shift+A** (or the popup's *Toggle annotate here*). Click an element or drag a
+3. **Bind the tab to a session.** In the popup's **This tab sends to** picker type to search sessions (fuzzy match on
+   name and project; Up/Down to move, Enter to bind, Esc to clear the search) and choose the Pi Roam session that
+   should do the fixing (newest activity first). The binding belongs to that browser tab alone — open another tab to
+   send to another session at the same time — and goes away when the tab closes or the browser restarts; closing a tab
+   also removes its binding in Pi.
+4. **Annotate.** On the site press **Alt+Shift+A** (or the popup's *Toggle annotate on this tab*). Click an element or drag a
    box over a region; Enter saves the comment. **Send** delivers the batch; the hint bar shows `→ session "…"` (this
    tab) and the pins flip to ✓ as the agent resolves them. Esc leaves annotate mode.
 

@@ -8,7 +8,7 @@
 	"version": {
 		"license": "MIT",
 		"release_notes": {
-			"en-US": "Per-tab bindings: pick the Pi Roam session for this tab in the extension popup (session picker); several tabs can feed different sessions at once. Host (origin) bindings are gone; bindings end with the tab."
+			"en-US": "fzf-like session picker: type to fuzzy-filter sessions (matched letters highlighted, best matches first), arrow keys to move, Enter to bind, Esc to clear the search. The popup and the on-page annotate overlay are restyled flat with Pi Roam's own colors and type."
 		}
 	}
 }

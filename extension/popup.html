@@ -4,50 +4,157 @@
 <meta charset="utf-8">
 <title>Pi Roam Website Annotator</title>
 <style>
-	:root { color-scheme: dark; }
+	/* Pi Roam's tokens (tokens.css), dark scheme: flat, graphite surfaces, cerulian blue accent. */
+	:root {
+		color-scheme: dark;
+		--p-canvas: oklch(22.27% 0 0);
+		--p-surface: oklch(20.1% 0 0);
+		--p-fill-secondary: oklch(30.15% 0 0);
+		--p-fill-secondary-hover: oklch(32.94% 0 0);
+		--p-text: #ffffff;
+		--p-text-secondary: oklch(74.2% 0 0);
+		--p-text-quiet: oklch(56.88% 0 0);
+		--p-border: oklch(39.29% 0 0);
+		--p-edge: oklch(97.31% 0 0 / 0.12);
+		--p-blue: oklch(48.15% 0.075 231.49);
+		--p-blue-hover: oklch(51.65% 0.0828 231.49);
+		--p-blue-text: oklch(65.56% 0.0959 231.49);
+		--p-green: oklch(48.15% 0.0826 158.68);
+		--p-red-text: oklch(65.56% 0.1795 25);
+		--p-radius-s: 3px;
+		--p-radius-m: 6px;
+		--p-radius-l: 12px;
+		--p-font: "Niphra Sans", "Helvetica Neue", Arial, sans-serif;
+	}
 	* { box-sizing: border-box; }
-	body { width: 330px; margin: 0; padding: 14px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: #0f172a; color: #f1f5f9; }
-	h1 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; margin: 0 0 12px; }
-	h1 img { width: 20px; height: 20px; border-radius: 5px; }
-	label { display: block; margin: 10px 0 4px; color: #94a3b8; font-size: 12px; font-weight: 600; }
-	select, input { width: 100%; background: rgba(30, 41, 59, 0.92); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.26); border-radius: 8px; padding: 7px 9px; font: inherit; outline: none; }
-	select:focus, input:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25); }
-	select:disabled { opacity: 0.6; }
-	.row { display: flex; gap: 8px; margin-top: 12px; }
-	button { flex: 1; appearance: none; border: 0; border-radius: 8px; padding: 7px 10px; font: inherit; font-weight: 600; font-size: 12.5px; cursor: pointer; background: #2563eb; color: #ffffff; }
-	button:hover { background: #3b82f6; }
-	button.ghost { background: rgba(148, 163, 184, 0.16); color: #e2e8f0; }
-	button.ghost:hover { background: rgba(148, 163, 184, 0.3); }
-	button:focus-visible { outline: 2px solid #60a5fa; outline-offset: 1px; }
-	button:disabled { opacity: 0.55; cursor: default; }
-	.status { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(148, 163, 184, 0.18); color: #cbd5e1; white-space: pre-wrap; word-break: break-word; }
-	.status.ok { color: #86efac; border-color: rgba(34, 197, 94, 0.3); }
-	.status.err { color: #fca5a5; border-color: rgba(248, 113, 113, 0.3); }
-	details { margin-top: 12px; border-top: 1px solid rgba(148, 163, 184, 0.16); padding-top: 8px; }
-	summary { cursor: pointer; color: #94a3b8; font-size: 12px; font-weight: 600; }
-	.hint { color: #64748b; font-size: 12px; margin-top: 10px; }
-	.hint kbd, .hint code { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 5px; border: 1px solid rgba(148, 163, 184, 0.3); background: rgba(15, 23, 42, 0.6); color: #cbd5e1; }
+	body {
+		width: 340px; margin: 0; padding: 12px;
+		font: 0.875rem/1.43 var(--p-font);
+		background: var(--p-canvas); color: var(--p-text);
+	}
+	button, input { font: inherit; color: inherit; }
+	header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+	header img { width: 20px; height: 20px; border-radius: var(--p-radius-s); display: block; }
+	header h1 { margin: 0; font-size: 0.9375rem; font-weight: 600; letter-spacing: 0.005em; flex: 1; }
+
+	.bound { display: flex; align-items: center; gap: 6px; min-height: 24px; margin-bottom: 8px; font-size: 0.75rem; color: var(--p-text-secondary); }
+	.bound .name { color: var(--p-text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+	.bound .none { color: var(--p-text-quiet); }
+	.btn-link { color: var(--p-blue-text); background: none; border: 0; padding: 0; margin-left: auto; cursor: pointer; font-size: 0.75rem; text-decoration: underline; text-underline-offset: 2px; }
+	.btn-link:hover { color: var(--p-text); }
+
+	.searchrow { display: flex; gap: 6px; }
+	#search {
+		flex: 1; min-width: 0; appearance: none; background: var(--p-surface); color: var(--p-text);
+		border: 1px solid var(--p-edge); border-radius: var(--p-radius-m); padding: 6px 9px; outline: none;
+	}
+	#search::placeholder { color: var(--p-text-quiet); opacity: 1; }
+	#search:focus { border-color: var(--p-blue-text); }
+	#search:disabled { opacity: 0.5; }
+	.iconbtn {
+		appearance: none; border: 1px solid var(--p-edge); background: var(--p-surface); color: var(--p-text-secondary);
+		border-radius: var(--p-radius-m); width: 32px; cursor: pointer; font-size: 0.9375rem; line-height: 1;
+	}
+	.iconbtn:hover { background: var(--p-fill-secondary); color: var(--p-text); }
+	.iconbtn:focus-visible, #search:focus-visible, button:focus-visible { outline: 2px solid var(--p-blue-text); outline-offset: 1px; }
+
+	.list {
+		margin-top: 6px; max-height: 264px; overflow-y: auto; overscroll-behavior: contain;
+		border: 1px solid var(--p-edge); border-radius: var(--p-radius-m); background: var(--p-surface); padding: 4px;
+	}
+	.row {
+		display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--p-radius-s);
+		cursor: pointer; border: 0; background: transparent; width: 100%; text-align: left;
+	}
+	.row:hover { background: var(--p-fill-secondary); }
+	.row.active { background: var(--p-fill-secondary); }
+	.row .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+	.row .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.row .sub { font-size: 0.75rem; color: var(--p-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.row mark { background: none; color: var(--p-blue-text); font-weight: 600; padding: 0; }
+	.row .working { width: 6px; height: 6px; border-radius: 50%; background: var(--p-green); flex: none; }
+	.row .check { color: var(--p-blue-text); font-size: 0.8125rem; flex: none; }
+	.row.empty { cursor: default; color: var(--p-text-quiet); }
+	.row.empty:hover { background: transparent; }
+	.row.empty mark { color: inherit; font-weight: inherit; }
+
+	.keys { display: flex; gap: 10px; align-items: center; margin-top: 6px; font-size: 0.6875rem; color: var(--p-text-quiet); }
+	.keys span { display: inline-flex; align-items: center; gap: 3px; }
+	.keys .count { margin-left: auto; }
+	kbd {
+		font: 0.6875rem/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		border: 1px solid var(--p-edge); border-radius: var(--p-radius-s); padding: 1px 4px; color: var(--p-text-secondary);
+	}
+
+	.notice { margin-top: 8px; font-size: 0.75rem; border-radius: var(--p-radius-m); padding: 6px 8px; background: var(--p-surface); border: 1px solid var(--p-edge); color: var(--p-text-secondary); }
+	.notice.err { color: var(--p-red-text); border-color: oklch(48.15% 0.1571 25 / 0.5); }
+
+	button.primary, button.secondary {
+		appearance: none; border: 0; border-radius: var(--p-radius-m); padding: 7px 10px; width: 100%;
+		font-size: 0.8125rem; font-weight: 600; cursor: pointer;
+	}
+	button.primary { background: var(--p-blue); color: var(--p-text); }
+	button.primary:hover { background: var(--p-blue-hover); }
+	button.secondary { background: var(--p-fill-secondary); color: var(--p-text); }
+	button.secondary:hover { background: var(--p-fill-secondary-hover); }
+	button.primary:disabled, button.secondary:disabled { opacity: 0.5; cursor: default; }
+	#annotate { margin-top: 10px; }
+
+	details { margin-top: 10px; border-top: 1px solid var(--p-edge); padding-top: 8px; }
+	summary { cursor: pointer; color: var(--p-text-secondary); font-size: 0.75rem; font-weight: 600; user-select: none; }
+	label { display: block; margin: 8px 0 3px; color: var(--p-text-secondary); font-size: 0.75rem; font-weight: 600; }
+	.details-input {
+		width: 100%; background: var(--p-surface); color: var(--p-text); border: 1px solid var(--p-edge);
+		border-radius: var(--p-radius-m); padding: 6px 9px; outline: none;
+	}
+	.details-input:focus { border-color: var(--p-blue-text); }
+	#save { margin-top: 8px; }
+	.hint { color: var(--p-text-quiet); font-size: 0.6875rem; margin-top: 8px; }
+	.hint code {
+		font: 0.6875rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		border: 1px solid var(--p-edge); border-radius: var(--p-radius-s); padding: 1px 4px; color: var(--p-text-secondary);
+	}
 </style>
 </head>
 <body>
-	<h1><img src="icons/icon32.png" alt="">Website Annotator</h1>
-	<label for="session">This tab sends feedback to</label>
-	<select id="session" disabled><option value="">Loading sessions…</option></select>
-	<div id="binding" class="status">Loading…</div>
-	<div class="row">
-		<button id="refresh" class="ghost">Refresh</button>
-		<button id="annotate">Toggle annotate here</button>
+	<header>
+		<img src="icons/icon32.png" alt="">
+		<h1>Website Annotator</h1>
+	</header>
+
+	<div class="bound">
+		<span>This tab sends to</span>
+		<span id="boundName" class="name none">…</span>
+		<button id="unbind" class="btn-link" hidden>Clear</button>
 	</div>
+
+	<div class="searchrow">
+		<input id="search" type="text" placeholder="Search sessions…" autocomplete="off" spellcheck="false" disabled>
+		<button id="refresh" class="iconbtn" title="Reload sessions" aria-label="Reload sessions">⟳</button>
+	</div>
+	<div id="list" class="list" role="listbox" aria-label="Sessions"></div>
+	<div class="keys">
+		<span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+		<span><kbd>Enter</kbd> bind</span>
+		<span><kbd>Esc</kbd> clear search</span>
+		<span class="count" id="count"></span>
+	</div>
+
+	<div id="notice" class="notice" hidden></div>
+
+	<button id="annotate" class="primary">Toggle annotate on this tab</button>
+
 	<details id="connection">
 		<summary>Connection</summary>
 		<label for="server">Pi Roam address</label>
-		<input id="server" type="url" placeholder="https://roam.ainger.cloud" spellcheck="false">
+		<input id="server" class="details-input" type="url" placeholder="https://roam.ainger.cloud" spellcheck="false">
 		<label for="token">Bridge token</label>
-		<input id="token" type="password" placeholder="token from the annotator bridge" spellcheck="false">
-		<div class="row"><button id="save">Save connection</button></div>
+		<input id="token" class="details-input" type="password" placeholder="token from the annotator bridge" spellcheck="false">
+		<button id="save" class="secondary">Save connection</button>
 		<div class="hint">Token: ask the agent for <code>olly__annotator__bridge__info</code>.</div>
 	</details>
 	<div class="hint">On the page press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> to annotate. A tab binding lasts until the tab closes.</div>
+
 	<script src="popup.js"></script>
 </body>
 </html>
