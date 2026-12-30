@@ -1,0 +1,22 @@
+{
+	"manifest_version": 3,
+	"name": "Pi Roam Website Annotator",
+	"version": "0.1.0",
+	"description": "Mark up live websites and send the pins (element, region, comment, screenshot) to a Pi Roam session's agent.",
+	"permissions": ["storage"],
+	"host_permissions": ["<all_urls>"],
+	"background": {
+		"service_worker": "bg.js"
+	},
+	"content_scripts": [
+		{
+			"matches": ["http://*/*", "https://*/*"],
+			"js": ["content.js"],
+			"run_at": "document_idle"
+		}
+	],
+	"action": {
+		"default_popup": "popup.html",
+		"default_title": "Pi Roam Annotator (Alt+Shift+A)"
+	}
+}

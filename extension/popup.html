@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pi Roam Website Annotator</title>
+<style>
+	body { width: 300px; margin: 0; padding: 14px; font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background: #111827; color: #f3f4f6; }
+	h1 { font-size: 14px; margin: 0 0 10px; }
+	label { display: block; margin: 10px 0 4px; color: #9ca3af; font-size: 12px; }
+	input { width: 100%; box-sizing: border-box; background: #1f2937; color: #f9fafb; border: 1px solid #374151; border-radius: 8px; padding: 7px 8px; font-size: 13px; }
+	.row { display: flex; gap: 8px; margin-top: 12px; }
+	button { flex: 1; border: 0; border-radius: 8px; padding: 8px 10px; font-size: 13px; cursor: pointer; background: #2563eb; color: white; }
+	button.ghost { background: #374151; color: #e5e7eb; }
+	#status { margin-top: 12px; padding: 8px 10px; border-radius: 8px; background: #1f2937; color: #d1d5db; white-space: pre-wrap; word-break: break-word; }
+	#status.ok { color: #86efac; }
+	#status.err { color: #fca5a5; }
+	.hint { color: #6b7280; font-size: 12px; margin-top: 10px; }
+</style>
+</head>
+<body>
+	<h1>Pi Roam Website Annotator</h1>
+	<label for="server">Pi Roam address</label>
+	<input id="server" type="url" placeholder="https://roam.ainger.cloud" spellcheck="false">
+	<label for="token">Bridge token</label>
+	<input id="token" type="password" placeholder="token from annotator bridge info" spellcheck="false">
+	<div class="row">
+		<button id="save">Save</button>
+		<button id="test" class="ghost">Test &amp; status</button>
+	</div>
+	<div class="row">
+		<button id="annotate" class="ghost">Toggle annotate on this tab</button>
+	</div>
+	<div id="status">Press Alt+Shift+A on a page to annotate.</div>
+	<div class="hint">Ask the agent for the token: <code>olly__annotator__bridge__info</code> (or “what is my annotator token?”).</div>
+	<script src="popup.js"></script>
+</body>
+</html>
