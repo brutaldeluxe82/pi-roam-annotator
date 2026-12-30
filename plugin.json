@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "olly.annotator",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"title": "Website Annotator",
 	"description": "Mark up live websites from the browser and deliver structured feedback (element, region, comment, screenshot) to a session's agent, which resolves the pins."
 }

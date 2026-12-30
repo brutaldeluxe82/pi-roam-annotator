@@ -1,3 +1,14 @@
+## [0.1.1]
+
+### Fixed / Changed
+
+- Annotate mode leaves nothing behind: the overlay host is removed from the page when it exits (Esc or Exit), instead of
+  staying in the DOM.
+- Polished the extension UI in both browsers (Firefox in particular): the overlay resets inherited page styles in its
+  shadow root and styles every control itself, pins follow scrolling from a viewport-anchored host, and the hint bar,
+  editor, pin cards, markers and popup got a consistent dark theme.
+- Clicking outside an open comment box cancels it; page pointer and keyboard shortcuts stay quiet while annotating.
+
 ## [0.1.0]
 
 ### Added

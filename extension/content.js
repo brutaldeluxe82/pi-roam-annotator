@@ -2,7 +2,8 @@
 // Alt+Shift+A toggles annotate mode: click an element or drag a box, type what should change, and Send puts the pins
 // into the Pi Roam session the site is bound to (through the background script: screenshot crop + HTTP).
 // Pins are kept per URL path in extension storage; their status (open / fixed / dismissed) comes back from Pi Roam
-// and shows on the pins.
+// and shows on the pins. The overlay lives in a closed shadow root of a fixed, viewport-sized host that is created on
+// entry and removed whole on exit — nothing is left in the page.
 
 (() => {
 	if (window.__piAnnotatorLoaded) return;
@@ -15,12 +16,14 @@
 	let active = false;
 	let pins = [];
 	let pinSeq = 0;
-	let drag = null; // { x0, y0, x, y }
+	let drag = null; // { x0, y0, x, y } viewport CSS px
 	let editor = null; // { draft, node }
-	let root = null; // shadow root
+	let host = null; // the fixed overlay host in the page
+	let root = null; // its closed shadow root
 	let el = {}; // named overlay elements
 	let toastTimer = null;
 	let syncTimer = null;
+	let scrollFrame = 0;
 	let binding = null;
 
 	// ---- storage & messages --------------------------------------------------------------------------------------
@@ -56,8 +59,9 @@
 	}
 
 	function isOurUi(event) {
+		if (!root) return false;
 		const path = event.composedPath ? event.composedPath() : [];
-		return root !== null && path.includes(root.host);
+		return path.includes(host);
 	}
 
 	/** The smallest accessibility-mirror control (`#access`, `#access-overlay`) whose rectangle holds `point`. */
@@ -93,12 +97,7 @@
 			node.getAttribute("placeholder") ||
 			(typeof node.value === "string" && node.value ? node.value.slice(0, 80) : "") ||
 			"";
-		return {
-			rect: [rect.left, rect.top, rect.width, rect.height],
-			selector,
-			role,
-			name,
-		};
+		return { rect: [rect.left, rect.top, rect.width, rect.height], selector, role, name };
 	}
 
 	function cssPath(node) {
@@ -154,12 +153,7 @@
 			node.getAttribute("placeholder") ||
 			node.getAttribute("title") ||
 			"";
-		return {
-			rect: [rect.left, rect.top, rect.width, rect.height],
-			selector: cssPath(node),
-			role,
-			name,
-		};
+		return { rect: [rect.left, rect.top, rect.width, rect.height], selector: cssPath(node), role, name };
 	}
 
 	/** What lies at viewport point `(x, y)`: an accessibility-mirror control first, else the DOM element. */
@@ -172,93 +166,139 @@
 	}
 
 	// ---- overlay UI ----------------------------------------------------------------------------------------------
+	const STYLES = `
+		:host { all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
+		.pa-root {
+			all: initial; position: absolute; inset: 0; pointer-events: none;
+			font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+			font-size: 13px; line-height: 1.45; color: #f1f5f9; text-align: left; direction: ltr;
+			color-scheme: dark; -webkit-font-smoothing: antialiased;
+		}
+		.pa-root *, .pa-root *::before, .pa-root *::after { box-sizing: border-box; }
+		.pa-root button, .pa-root textarea { font: inherit; color: inherit; margin: 0; }
+
+		.hint {
+			position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+			display: none; align-items: center; gap: 8px; max-width: min(94vw, 720px);
+			padding: 6px 8px 6px 12px; background: rgba(15, 23, 42, 0.95);
+			border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 999px;
+			box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
+			pointer-events: auto; white-space: nowrap;
+		}
+		.hint.on { display: flex; }
+		.hint .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25); flex: none; }
+		.hint .msg { font-weight: 700; letter-spacing: 0.01em; }
+		.hint .sub { color: #94a3b8; overflow: hidden; text-overflow: ellipsis; max-width: 34vw; }
+		.hint .spacer { width: 4px; flex: 1; }
+		.hint button {
+			appearance: none; -webkit-appearance: none; border: 0; border-radius: 999px;
+			padding: 5px 13px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+			background: #2563eb; color: #ffffff; line-height: 1.3;
+		}
+		.hint button:hover { background: #3b82f6; }
+		.hint button.ghost { background: rgba(148, 163, 184, 0.18); color: #e2e8f0; }
+		.hint button.ghost:hover { background: rgba(148, 163, 184, 0.32); }
+		.hint button:disabled { opacity: 0.45; cursor: default; }
+		.hint button:disabled:hover { background: #2563eb; }
+
+		.box { position: absolute; border: 2px solid #22c55e; background: rgba(34, 197, 94, 0.14); border-radius: 5px; pointer-events: none; display: none; }
+		.box.region { border-color: #a855f7; background: rgba(168, 85, 247, 0.14); }
+		.label {
+			position: absolute; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(148, 163, 184, 0.3);
+			color: #e2e8f0; font-size: 12px; padding: 3px 8px; border-radius: 8px; pointer-events: none; display: none;
+			white-space: nowrap; max-width: min(60vw, 480px); overflow: hidden; text-overflow: ellipsis;
+			box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+		}
+
+		.marker {
+			position: absolute; transform: translate(-50%, -50%); min-width: 22px; height: 22px; padding: 0 6px;
+			border-radius: 11px; display: inline-flex; align-items: center; justify-content: center;
+			color: #ffffff; font-weight: 700; font-size: 12px; line-height: 1; cursor: pointer; pointer-events: auto;
+			border: 2px solid rgba(255, 255, 255, 0.92); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+			user-select: none; transition: transform 0.08s ease-out;
+		}
+		.marker:hover { transform: translate(-50%, -50%) scale(1.14); }
+		.marker.draft { background: #d97706; }
+		.marker.open { background: #2563eb; }
+		.marker.fixed { background: #16a34a; }
+		.marker.dismissed { background: #64748b; }
+
+		.editor, .card {
+			position: absolute; width: min(320px, calc(100vw - 16px)); background: rgba(15, 23, 42, 0.97);
+			border: 1px solid rgba(148, 163, 184, 0.26); border-radius: 12px; padding: 10px;
+			box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+			pointer-events: auto; color: #f1f5f9;
+		}
+		.editor .head, .card .head {
+			display: flex; align-items: center; justify-content: space-between; gap: 8px;
+			margin-bottom: 8px; font-size: 12px; color: #94a3b8; min-width: 0;
+		}
+		.editor .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-weight: 600; color: #cbd5e1; }
+		.editor .how { flex: none; color: #64748b; }
+		.editor textarea {
+			display: block; width: 100%; min-height: 68px; resize: vertical; appearance: none; -webkit-appearance: none;
+			background: rgba(30, 41, 59, 0.92); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.26);
+			border-radius: 8px; padding: 8px 9px; line-height: 1.45; outline: none;
+		}
+		.editor textarea::placeholder { color: #7c8ba1; opacity: 1; }
+		.editor textarea:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25); }
+		.editor .row, .card .row { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 8px; }
+
+		.pa-root button.primary, .pa-root button.ghost {
+			appearance: none; -webkit-appearance: none; border: 0; border-radius: 8px; padding: 6px 13px;
+			font-size: 12.5px; font-weight: 600; cursor: pointer; line-height: 1.3;
+		}
+		.pa-root button.primary { background: #2563eb; color: #ffffff; }
+		.pa-root button.primary:hover { background: #3b82f6; }
+		.pa-root button.ghost { background: rgba(148, 163, 184, 0.16); color: #e2e8f0; }
+		.pa-root button.ghost:hover { background: rgba(148, 163, 184, 0.3); }
+		.pa-root button:focus-visible, .pa-root textarea:focus-visible { outline: 2px solid #60a5fa; outline-offset: 1px; }
+
+		.card .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-weight: 600; color: #cbd5e1; }
+		.card .badge { flex: none; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.03em; }
+		.badge.draft { background: rgba(217, 119, 6, 0.28); color: #fcd34d; }
+		.badge.open { background: rgba(37, 99, 235, 0.28); color: #93c5fd; }
+		.badge.fixed { background: rgba(22, 163, 74, 0.28); color: #86efac; }
+		.badge.dismissed { background: rgba(100, 116, 139, 0.32); color: #cbd5e1; }
+		.card .comment { margin: 0 0 6px; white-space: pre-wrap; word-break: break-word; color: #f8fafc; }
+		.card .meta { color: #94a3b8; font-size: 12px; word-break: break-word; }
+		.card .meta + .meta { margin-top: 2px; }
+
+		.toast {
+			position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(82vw, 540px);
+			background: rgba(15, 23, 42, 0.96); border: 1px solid rgba(148, 163, 184, 0.26); color: #f1f5f9;
+			border-radius: 10px; padding: 8px 14px; font-size: 13px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+			display: none; pointer-events: none; text-align: center;
+		}
+	`;
+
 	function ensureUi() {
 		if (root) return;
-		let host = document.getElementById(HOST_ID);
-		if (!host) {
-			host = document.createElement("div");
-			host.id = HOST_ID;
-			host.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;z-index:2147483647;";
-			document.documentElement.appendChild(host);
-		}
+		host = document.createElement("div");
+		host.id = HOST_ID;
+		host.setAttribute("aria-hidden", "true");
+		host.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+		(document.body ?? document.documentElement).appendChild(host);
 		root = host.attachShadow({ mode: "closed" });
 		root.innerHTML = `
-			<style>
-				* { box-sizing: border-box; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-				.hint {
-					position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-					display: none; align-items: center; gap: 10px; max-width: 92vw;
-					background: #111827ee; color: #f3f4f6; border: 1px solid #374151;
-					border-radius: 999px; padding: 6px 10px 6px 16px; font-size: 13px;
-					box-shadow: 0 8px 30px #0008; pointer-events: auto; white-space: nowrap;
-				}
-				.hint.on { display: flex; }
-				.hint .sub { color: #9ca3af; overflow: hidden; text-overflow: ellipsis; max-width: 34vw; }
-				.hint button {
-					border: 0; border-radius: 999px; padding: 5px 12px; font-size: 13px; cursor: pointer;
-					background: #2563eb; color: white;
-				}
-				.hint button.ghost { background: #1f2937; color: #e5e7eb; }
-				.hint button:disabled { opacity: .45; cursor: default; }
-				.box {
-					position: absolute; border: 2px solid #22c55e; background: #22c55e22; border-radius: 4px;
-					pointer-events: none; display: none;
-				}
-				.box.region { border-color: #a855f7; background: #a855f722; }
-				.label {
-					position: absolute; transform: translate(6px, 18px); background: #111827ee; color: #f3f4f6;
-					font-size: 12px; padding: 2px 7px; border-radius: 6px; pointer-events: none; display: none;
-					white-space: nowrap; max-width: 60vw; overflow: hidden; text-overflow: ellipsis;
-				}
-				.marker {
-					position: absolute; transform: translate(-50%, -50%); min-width: 24px; height: 24px;
-					border-radius: 12px; padding: 0 6px; display: flex; align-items: center; justify-content: center;
-					color: white; font-size: 12px; font-weight: 700; cursor: pointer; pointer-events: auto;
-					border: 2px solid #ffffffcc; box-shadow: 0 2px 8px #0007; user-select: none;
-				}
-				.marker.draft { background: #d97706; }
-				.marker.open { background: #2563eb; }
-				.marker.fixed { background: #16a34a; }
-				.marker.dismissed { background: #6b7280; text-decoration: line-through; }
-				.editor, .card {
-					position: absolute; width: 300px; background: #111827f5; color: #f3f4f6;
-					border: 1px solid #374151; border-radius: 12px; padding: 10px; font-size: 13px;
-					box-shadow: 0 12px 40px #000a; pointer-events: auto;
-				}
-				.editor textarea {
-					width: 100%; min-height: 64px; resize: vertical; background: #1f2937; color: #f9fafb;
-					border: 1px solid #374151; border-radius: 8px; padding: 8px; font-size: 13px; outline: none;
-				}
-				.editor .row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; }
-				.editor .what { color: #9ca3af; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
-				.editor button, .card button {
-					border: 0; border-radius: 8px; padding: 5px 11px; font-size: 13px; cursor: pointer;
-					background: #2563eb; color: white;
-				}
-				.editor button.ghost, .card button.ghost { background: #374151; color: #e5e7eb; }
-				.card .comment { margin: 6px 0; white-space: pre-wrap; word-break: break-word; }
-				.card .meta { color: #9ca3af; font-size: 12px; word-break: break-all; }
-				.toast {
-					position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
-					background: #111827f2; color: #f3f4f6; border: 1px solid #374151; border-radius: 10px;
-					padding: 8px 14px; font-size: 13px; box-shadow: 0 8px 30px #0008; display: none;
-					pointer-events: none; max-width: 80vw;
-				}
-			</style>
-			<div class="hint" part="hint">
-				<span class="msg">Annotate: click an element or drag a box</span>
-				<span class="sub"></span>
-				<button class="send" disabled>Send</button>
-				<button class="ghost exit">Exit</button>
+			<style>${STYLES}</style>
+			<div class="pa-root">
+				<div class="hint">
+					<span class="dot"></span>
+					<span class="msg">Annotate</span>
+					<span class="sub">Click an element, or drag a box over a region</span>
+					<span class="spacer"></span>
+					<button class="send" disabled>Send</button>
+					<button class="ghost exit">Exit</button>
+				</div>
+				<div class="box"></div>
+				<div class="label"></div>
+				<div class="markers"></div>
+				<div class="toast"></div>
 			</div>
-			<div class="box"></div>
-			<div class="label"></div>
-			<div class="markers"></div>
-			<div class="toast"></div>
 		`;
 		el = {
 			hint: root.querySelector(".hint"),
-			hintMsg: root.querySelector(".hint .msg"),
 			hintSub: root.querySelector(".hint .sub"),
 			send: root.querySelector(".hint .send"),
 			exit: root.querySelector(".hint .exit"),
@@ -271,13 +311,25 @@
 		el.send.addEventListener("click", () => sendUnsent());
 	}
 
+	/** Removes the overlay from the page whole: nothing of it stays after annotate mode ends. */
+	function destroyUi() {
+		if (host?.parentNode) host.parentNode.removeChild(host);
+		host = null;
+		root = null;
+		el = {};
+		editor = null;
+		drag = null;
+		toastTimer && clearTimeout(toastTimer);
+		toastTimer = null;
+	}
+
 	function toast(text, ms = 3500) {
-		ensureUi();
+		if (!root) return;
 		el.toast.textContent = text;
 		el.toast.style.display = "block";
 		clearTimeout(toastTimer);
 		toastTimer = setTimeout(() => {
-			el.toast.style.display = "none";
+			if (el.toast) el.toast.style.display = "none";
 		}, ms);
 	}
 
@@ -286,57 +338,82 @@
 		const unsent = pins.filter((p) => !p.serverId).length;
 		el.send.textContent = unsent > 0 ? `Send ${unsent}` : "Send";
 		el.send.disabled = unsent === 0;
-		const where = binding?.sessionName
+		const bound = binding?.sessionName
 			? `→ session "${binding.sessionName}"`
 			: binding === null && pins.some((p) => p.serverId)
 				? "no session bound for this site"
 				: "";
-		el.hintSub.textContent = where;
+		el.hintSub.textContent = bound
+			? `Click an element or drag a box · ${bound}`
+			: "Click an element, or drag a box over a region";
 	}
 
-	function clampToViewport(x, y) {
-		const left = Math.min(Math.max(8, x), Math.max(8, window.innerWidth - 316));
-		const top = Math.min(Math.max(8, y), Math.max(8, window.innerHeight - 190));
-		return [left + window.scrollX, top + window.scrollY];
+	/** Clamps a box of `w`×`h` CSS pixels inside the viewport (viewport coordinates, 8 px margin). */
+	function clampViewport(x, y, w, h) {
+		const maxLeft = Math.max(8, window.innerWidth - w - 8);
+		const maxTop = Math.max(8, window.innerHeight - h - 8);
+		return [Math.min(Math.max(8, x), maxLeft), Math.min(Math.max(8, y), maxTop)];
+	}
+
+	/** A pin's rectangle in viewport coordinates now (pins store document coordinates). */
+	function viewportRect(pin) {
+		return [pin.rect[0] - window.scrollX, pin.rect[1] - window.scrollY, pin.rect[2], pin.rect[3]];
 	}
 
 	function renderMarkers() {
 		if (!root) return;
 		el.markers.textContent = "";
 		for (const pin of pins) {
-			const node = document.createElement("div");
 			const status = pin.serverId ? pin.status || "open" : "draft";
+			const rect = viewportRect(pin);
+			const node = document.createElement("div");
 			node.className = `marker ${status}`;
 			node.textContent = status === "fixed" ? "✓" : status === "dismissed" ? "×" : String(pin.seq ?? "");
-			node.style.left = `${pin.rect[0] + pin.rect[2] / 2}px`;
-			node.style.top = `${pin.rect[1] + pin.rect[3] / 2}px`;
+			node.style.left = `${rect[0] + rect[2] / 2}px`;
+			node.style.top = `${rect[1] + rect[3] / 2}px`;
 			node.title = pin.comment;
 			node.addEventListener("click", (event) => {
 				event.stopPropagation();
-				openCard(pin, event);
+				openCard(pin);
 			});
 			el.markers.appendChild(node);
 		}
 	}
 
 	function closeCardOrEditor() {
-		for (const node of Array.from(el.markers.querySelectorAll(".card"))) node.remove();
+		for (const node of Array.from(el.markers?.querySelectorAll(".card") ?? [])) node.remove();
 	}
 
 	function openCard(pin) {
 		closeCardOrEditor();
 		if (!root) return;
+		const status = pin.serverId ? pin.status || "open" : "draft";
+		const title =
+			pin.mode === "region"
+				? `Region ${pin.rect[2]} × ${pin.rect[3]}`
+				: `${pin.role || "element"}${pin.name ? ` "${pin.name}"` : ""}`;
+		const badgeText = status === "draft" ? "not sent" : status;
 		const card = document.createElement("div");
 		card.className = "card";
-		const status = pin.serverId ? pin.status || "open" : "draft (not sent)";
-		card.innerHTML = `<div class="meta"></div><div class="comment"></div><div class="meta detail"></div><div class="row" style="display:flex;gap:8px;margin-top:8px"><button class="ghost del">Delete</button><button class="close">Close</button></div>`;
-		card.querySelector(".meta").textContent =
-			`${pin.mode === "region" ? "region" : `${pin.role}${pin.name ? ` "${pin.name}"` : ""}`} — ${status}`;
+		card.innerHTML = `
+			<div class="head"><span class="title"></span><span class="badge"></span></div>
+			<div class="comment"></div>
+			<div class="meta detail"></div>
+			<div class="row"><button class="ghost del">Delete</button><button class="primary close">Close</button></div>
+		`;
+		card.querySelector(".title").textContent = title;
+		const badge = card.querySelector(".badge");
+		badge.className = `badge ${status}`;
+		badge.textContent = badgeText;
 		card.querySelector(".comment").textContent = pin.comment;
-		card.querySelector(".detail").textContent = pin.resolution
-			? `${pin.status}: ${pin.resolution}`
+		const detail = pin.resolution
+			? `${status === "fixed" ? "Fixed" : "Dismissed"}: ${pin.resolution}`
 			: pin.selector || "";
-		const [left, top] = clampToViewport(pin.rect[0] + pin.rect[2] + 8, pin.rect[1]);
+		const detailNode = card.querySelector(".detail");
+		detailNode.textContent = detail;
+		if (!detail) detailNode.remove();
+		const rect = viewportRect(pin);
+		const [left, top] = clampViewport(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2 + 14, 320, 160);
 		card.style.left = `${left}px`;
 		card.style.top = `${top}px`;
 		card.querySelector(".del").addEventListener("click", async () => {
@@ -370,17 +447,19 @@
 			name: descriptor.name,
 			rect: docRect,
 		};
+		const what =
+			mode === "region"
+				? `Region ${docRect[2]} × ${docRect[3]}`
+				: `${descriptor.role}${descriptor.name ? ` "${descriptor.name}"` : ""}`;
 		const panel = document.createElement("div");
 		panel.className = "editor";
 		panel.innerHTML = `
-			<textarea placeholder="What should change here?  (Enter saves, Shift+Enter new line, Esc cancels)"></textarea>
-			<div class="row"><span class="what"></span><span><button class="ghost cancel">Cancel</button> <button class="save">Save</button></span></div>
+			<div class="head"><span class="what"></span><span class="how">Enter saves · Esc cancels</span></div>
+			<textarea placeholder="What should change here?"></textarea>
+			<div class="row"><button class="ghost cancel">Cancel</button><button class="primary save">Save</button></div>
 		`;
-		panel.querySelector(".what").textContent =
-			mode === "region"
-				? `region ${docRect[2]}×${docRect[3]}`
-				: `${descriptor.role}${descriptor.name ? ` "${descriptor.name}"` : ""}`;
-		const [left, top] = clampToViewport(descriptor.rect[0], descriptor.rect[1] + descriptor.rect[3] + 10);
+		panel.querySelector(".what").textContent = what;
+		const [left, top] = clampViewport(descriptor.rect[0], descriptor.rect[1] + descriptor.rect[3] + 10, 320, 170);
 		panel.style.left = `${left}px`;
 		panel.style.top = `${top}px`;
 		const textarea = panel.querySelector("textarea");
@@ -435,7 +514,7 @@
 			role: p.role,
 			name: p.name,
 			rectDoc: p.rect,
-			viewportRect: [p.rect[0] - window.scrollX, p.rect[1] - window.scrollY, p.rect[2], p.rect[3]],
+			viewportRect: viewportRect(p),
 		}));
 		toast("Sending to Pi Roam…", 1500);
 		const answer = await runtimeSend({
@@ -512,12 +591,8 @@
 			syncNow();
 		} else {
 			closeEditor();
-			closeCardOrEditor();
-			if (el.hint) el.hint.classList.remove("on");
-			if (el.box) el.box.style.display = "none";
-			if (el.label) el.label.style.display = "none";
 			document.documentElement.style.cursor = "";
-			drag = null;
+			destroyUi();
 		}
 	}
 
@@ -525,14 +600,23 @@
 		ensureUi();
 		el.box.className = region ? "box region" : "box";
 		el.box.style.display = "block";
-		el.box.style.left = `${rect[0] + window.scrollX}px`;
-		el.box.style.top = `${rect[1] + window.scrollY}px`;
+		el.box.style.left = `${rect[0]}px`;
+		el.box.style.top = `${rect[1]}px`;
 		el.box.style.width = `${rect[2]}px`;
 		el.box.style.height = `${rect[3]}px`;
 		el.label.style.display = "block";
-		el.label.style.left = `${rect[0] + window.scrollX}px`;
-		el.label.style.top = `${rect[1] + window.scrollY}px`;
 		el.label.textContent = text;
+		const labelHeight = 24;
+		const below = rect[1] + rect[3] + 6;
+		const top = below + labelHeight <= window.innerHeight ? below : Math.max(6, rect[1] - labelHeight - 4);
+		const [left] = clampViewport(rect[0] + 2, top, Math.min(480, window.innerWidth * 0.6), labelHeight);
+		el.label.style.left = `${left}px`;
+		el.label.style.top = `${top}px`;
+	}
+
+	function hideHighlight() {
+		if (el.box) el.box.style.display = "none";
+		if (el.label) el.label.style.display = "none";
 	}
 
 	function onMove(event) {
@@ -545,13 +629,12 @@
 			const y = Math.min(drag.y0, drag.y);
 			const w = Math.abs(drag.x - drag.x0);
 			const h = Math.abs(drag.y - drag.y0);
-			showHighlight([x, y, w, h], `region ${Math.round(w)}×${Math.round(h)}`, true);
+			showHighlight([x, y, w, h], `Region ${Math.round(w)} × ${Math.round(h)}`, true);
 			return;
 		}
 		const descriptor = describeAt(event.clientX, event.clientY);
 		if (!descriptor) {
-			el.box.style.display = "none";
-			el.label.style.display = "none";
+			hideHighlight();
 			return;
 		}
 		const text = `${descriptor.role}${descriptor.name ? ` "${descriptor.name}"` : ""} · ${Math.round(descriptor.rect[2])}×${Math.round(descriptor.rect[3])}`;
@@ -560,9 +643,14 @@
 
 	function onDown(event) {
 		if (!active || event.button !== 0) return;
-		if (editor || isOurUi(event)) return;
+		if (isOurUi(event)) return;
 		event.preventDefault();
 		event.stopPropagation();
+		if (editor) {
+			closeEditor();
+			hideHighlight();
+			return;
+		}
 		closeCardOrEditor();
 		drag = { x0: event.clientX, y0: event.clientY, x: event.clientX, y: event.clientY };
 	}
@@ -590,13 +678,16 @@
 	}
 
 	function swallow(event) {
-		if (!active) return;
-		if (isOurUi(event)) return;
-		if (editor) return;
+		if (!active || isOurUi(event)) return;
 		if (event.type === "click" || event.type === "dblclick" || event.type === "contextmenu") {
 			event.preventDefault();
 			event.stopPropagation();
 		}
+	}
+
+	function swallowPointer(event) {
+		if (!active || isOurUi(event)) return;
+		event.stopPropagation();
 	}
 
 	function onKey(event) {
@@ -606,19 +697,44 @@
 			setActive(!active);
 			return;
 		}
-		if (active && event.key === "Escape" && !editor) {
+		if (!active || isOurUi(event)) return;
+		if (event.key === "Escape" && !editor) {
 			event.preventDefault();
+			event.stopPropagation();
 			setActive(false);
+			return;
 		}
+		// While annotating the page, its own keyboard shortcuts stay quiet.
+		event.stopPropagation();
+	}
+
+	function onScroll() {
+		if (!active || scrollFrame) return;
+		scrollFrame = requestAnimationFrame(() => {
+			scrollFrame = 0;
+			if (!active || !root) return;
+			hideHighlight();
+			renderMarkers();
+		});
+	}
+
+	function onResize() {
+		if (!active || !root) return;
+		hideHighlight();
+		renderMarkers();
 	}
 
 	window.addEventListener("keydown", onKey, true);
 	window.addEventListener("mousemove", onMove, true);
 	window.addEventListener("mousedown", onDown, true);
 	window.addEventListener("mouseup", onUp, true);
+	window.addEventListener("pointerdown", swallowPointer, true);
+	window.addEventListener("pointerup", swallowPointer, true);
 	window.addEventListener("click", swallow, true);
 	window.addEventListener("dblclick", swallow, true);
 	window.addEventListener("contextmenu", swallow, true);
+	window.addEventListener("scroll", onScroll, true);
+	window.addEventListener("resize", onResize, true);
 
 	// Messages from the popup: toggle annotate mode on this tab.
 	chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -640,7 +756,5 @@
 		return undefined;
 	});
 
-	loadPins().then(() => {
-		// Pins survive reloads: mark them on the page once the user is on it (when annotate mode is on).
-	});
+	loadPins();
 })();
