@@ -8,7 +8,7 @@
 	"version": {
 		"license": "MIT",
 		"release_notes": {
-			"en-US": "UI/UX polish: the overlay is torn down whole when annotate mode exits (no leftover hint bar), consistent dark styling in Firefox (shadow-root reset, explicit control styles), viewport-anchored pins that follow scrolling, clearer editor and pin cards."
+			"en-US": "Extension icon: the Pi Roam pixel logo on a dark rounded tile (16/32/48/128), shown in the toolbar and add-ons list."
 		}
 	}
 }

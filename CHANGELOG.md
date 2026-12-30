@@ -1,3 +1,10 @@
+## [0.1.2]
+
+### Added
+
+- Extension icon: the Pi Roam pixel logo on a dark rounded tile (16, 32, 48 and 128 px), used in the toolbar, the
+  add-ons list and the popup header. `scripts/make_icons.py` renders the PNGs.
+
 ## [0.1.1]
 
 ### Fixed / Changed

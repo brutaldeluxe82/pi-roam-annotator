@@ -11,16 +11,17 @@ DIST = os.path.join(ROOT, "dist")
 
 def build(out: str, manifest: str) -> None:
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in sorted(os.listdir(EXT)):
-            source = os.path.join(EXT, name)
-            if not os.path.isfile(source):
-                continue
-            if name in ("manifest.json", "manifest.firefox.json"):
-                if name != manifest:
-                    continue
-                archive.write(source, "manifest.json")
-            else:
-                archive.write(source, name)
+        for folder, dirs, files in os.walk(EXT):
+            dirs.sort()
+            for name in sorted(files):
+                source = os.path.join(folder, name)
+                rel = os.path.relpath(source, EXT).replace(os.sep, "/")
+                if rel in ("manifest.json", "manifest.firefox.json"):
+                    if rel != manifest:
+                        continue
+                    archive.write(source, "manifest.json")
+                else:
+                    archive.write(source, rel)
 
 
 def main() -> None:
